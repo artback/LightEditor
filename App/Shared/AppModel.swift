@@ -70,6 +70,8 @@ final class AppModel {
 
     /// The folders in Files added as libraries (`FilesLibrary`), kept on this device.
     @ObservationIgnored let locationStore = LocationStore()
+    /// State of the Immich addon (see App/Immich/).
+    @ObservationIgnored let immich = ImmichAddon()
     private(set) var locations: [Location] = []
     /// While a folder is the library, the folder.
     var filesLibrary: FilesLibrary? { library as? FilesLibrary }
@@ -229,6 +231,8 @@ final class AppModel {
            let location = locations.first(where: { $0.id == id }), open(location) {
             return
         }
+        // Reopen the Immich server that was the library, if its key is still stored.
+        if resumeImmichIfSaved() { return }
         if authorization == .notDetermined { return }
         await loadLibrary()
     }
@@ -514,6 +518,8 @@ final class AppModel {
         case folder(URL)
         /// Edited copies in a temporary folder, to share.
         case share
+        /// Edited copies uploaded to the current Immich server as new photos.
+        case immich
     }
 
     /// Renders edited copies of `assets` (never the originals or their edits) and
@@ -527,6 +533,7 @@ final class AppModel {
         case .editableInPhotos: "Adding \(noun) to \(photos.displayName)"
         case .folder(let url): "Exporting \(noun) to \(url.lastPathComponent)"
         case .share: "Exporting \(noun) to share"
+        case .immich: "Exporting \(noun) to \(immichLibrary?.server.name ?? "Immich")"
         }
         let isShare = if case .share = destination { true } else { false }
         let assetIDs = assets.map(\.id)
@@ -562,6 +569,8 @@ final class AppModel {
                     guard let folder = library as? FilesLibrary, let target = photos as? any EditablePhotoImport else { return [] }
                     try await BulkExporter.addEditable(assets, from: folder, to: target, luts: luts, detail: reportDetail, progress: report)
                     return []
+                case .immich:
+                    return try await ImmichExporter.export(assets, from: library, options: options, luts: luts, detail: reportDetail, progress: report)
                 case .photos where remote != nil:
                     // The phone renders and adds each one to its own library.
                     for (index, asset) in assets.enumerated() {

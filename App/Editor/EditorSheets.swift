@@ -342,6 +342,7 @@ struct ExportSheet: View {
                             dismiss()
                         }
                         .accessibilityIdentifier("export.saveCopy")
+                        ImmichExportButton(model: model, options: options)
                         if model.app.remoteLibrary == nil {
                             Button("Save to Files…", systemImage: "folder") { render(thenMove: true) }
                                 .disabled(working)

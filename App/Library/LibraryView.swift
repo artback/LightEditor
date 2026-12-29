@@ -82,15 +82,16 @@ struct LibraryView: View {
     @State private var showingSettings = false
 
     private var columns: [GridItem] {
+        let gap: CGFloat = app.immichLibrary != nil ? 12 : 2
         #if os(iOS)
         if verticalSizeClass == .compact {
-            return [GridItem(.adaptive(minimum: 110), spacing: 2)]
+            return [GridItem(.adaptive(minimum: 110), spacing: gap)]
         }
         #endif
         if sizeClass == .compact {
-            return Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
+            return Array(repeating: GridItem(.flexible(), spacing: gap), count: 3)
         }
-        return [GridItem(.adaptive(minimum: 150), spacing: 2)]
+        return [GridItem(.adaptive(minimum: app.immichLibrary != nil ? 170 : 150), spacing: gap)]
     }
 
     private var isCompactHeight: Bool {
@@ -106,18 +107,30 @@ struct LibraryView: View {
             RemoteBanner(remote: app.remote)
             if let clip = app.clipboard {
                 HStack {
-                    Label("Copied: \((clip.sourceName as NSString).deletingPathExtension)", systemImage: "doc.on.clipboard")
-                        .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Theme.panelRaised, in: Capsule())
-                        .foregroundStyle(Theme.textPrimary)
-                        .accessibilityIdentifier("library.copiedChip")
+                    HStack(spacing: 8) {
+                        Label("Copied: \(app.immichClipboardName(clip.sourceName))", systemImage: "doc.on.clipboard")
+                        Button {
+                            app.clipboard = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear copied edits")
+                        .accessibilityIdentifier("library.clearClipboard")
+                    }
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Theme.panelRaised, in: Capsule())
+                    .foregroundStyle(Theme.textPrimary)
+                    .accessibilityIdentifier("library.copiedChip")
                     Spacer()
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 6)
             }
-            LazyVGrid(columns: columns, spacing: 2) {
+            ImmichFilterChips(app: app)
+            LazyVGrid(columns: columns, spacing: app.immichLibrary != nil ? 18 : 2) {
                 // Captured, so a grid cell built for the old list never indexes a new,
                 // shorter one (e.g. after switching libraries).
                 let assets = app.assets
@@ -126,10 +139,11 @@ struct LibraryView: View {
                     tile(asset, index: index)
                 }
             }
+            .padding(.horizontal, app.immichLibrary != nil ? 14 : 0)
             if app.assets.count == 0 {
-                ContentUnavailableView("No photos", systemImage: "photo.on.rectangle", description: Text(app.filesLibrary != nil
+                ContentUnavailableView("No photos", systemImage: "photo.on.rectangle", description: Text(app.libraryEmptyReason ?? (app.filesLibrary != nil
                     ? "Add RAW photos to “\(app.library.displayName)” in the Files app to edit them here."
-                    : "Import RAW photos into \(app.library.displayName) to edit them here."))
+                    : "Import RAW photos into \(app.library.displayName) to edit them here.")))
                     .padding(.top, 80)
             }
         }
@@ -145,6 +159,7 @@ struct LibraryView: View {
             if selecting { selectionBar }
         }
         .overlay(alignment: .bottom) { ToastView(message: app.toast).padding(.bottom, 80) }
+        .overlay(alignment: .bottom) { ImmichUndoBanner(app: app).padding(.bottom, 140) }
         .animation(.default, value: app.toast)
         .sheet(isPresented: $pasting) {
             if let clip = app.clipboard {
@@ -176,6 +191,7 @@ struct LibraryView: View {
                 .frame(minWidth: isCompactHeight ? nil : 420, minHeight: isCompactHeight ? nil : 520)
         }
         .onChange(of: app.addFolderRequested) { if app.addFolderRequested { app.addFolderRequested = false; addingFolder = true } }
+        .immichAddServerSheet(app: app)
         .confirmationDialog("Apply preset", isPresented: $presetPicking) {
             Button("Each photo’s camera look") {
                 app.bulkApply(.cameraLook(amount: 1), to: selectedAssets, label: "Applying camera looks to \(selection.count) photos")
@@ -209,32 +225,43 @@ struct LibraryView: View {
                 onOpen(asset)
             }
         } label: {
-            Color.clear
-                .aspectRatio(1, contentMode: .fit)
-                .overlay { AssetThumbnail(app: app, asset: asset, side: 140) }
-                .clipped()
-                .contentShape(Rectangle())
-                .overlay(alignment: .bottomTrailing) {
-                    if selecting {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(selected ? Theme.onAccent : .white, selected ? Theme.accent : .clear)
-                            .shadow(radius: 2)
-                            .padding(6)
+            let immich = app.immichLibrary != nil
+            VStack(spacing: 6) {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay { AssetThumbnail(app: app, asset: asset, side: 140) }
+                    .clipShape(RoundedRectangle(cornerRadius: immich ? 10 : 0, style: .continuous))
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .topLeading) { ImmichTileOverlay(app: app, asset: asset) }
+                    .overlay(alignment: .bottomTrailing) {
+                        if selecting {
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(selected ? Theme.onAccent : .white, selected ? Theme.accent : .clear)
+                                .shadow(radius: 2)
+                                .padding(6)
+                        }
                     }
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if asset.hasAdjustments && !selecting {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.caption2)
-                            .padding(4)
-                            .background(.black.opacity(0.45), in: Circle())
-                            .foregroundStyle(.white)
-                            .padding(4)
+                    .overlay(alignment: .bottomLeading) {
+                        if asset.hasAdjustments && !selecting {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption2)
+                                .padding(4)
+                                .background(.black.opacity(0.45), in: Circle())
+                                .foregroundStyle(.white)
+                                .padding(4)
+                        }
                     }
-                }
-                .opacity(selecting && !selected ? 0.85 : 1)
+                    .overlay {
+                        if selecting && selected && immich {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Theme.accent, lineWidth: 3)
+                        }
+                    }
+                    .opacity(selecting && !selected ? 0.85 : 1)
+                ImmichTileCaption(app: app, asset: asset)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Photo \(index + 1)")
@@ -242,6 +269,7 @@ struct LibraryView: View {
         .accessibilityIdentifier("library.photo.\(index)")
         .contextMenu {
             Button("Open", systemImage: "slider.horizontal.3") { onOpen(asset) }
+            ImmichContextMenu(app: app, asset: asset, open: onOpen)
             if let clip = app.clipboard {
                 Button("Paste edits", systemImage: "doc.on.clipboard") {
                     app.bulkApply(.paste(clip, groups: PasteGroup.defaultSelection, mode: .set), to: [asset], label: "Pasting edits")
@@ -329,6 +357,7 @@ struct LibraryView: View {
             Button("Export", systemImage: "square.and.arrow.up") { exporting = true }
                 .disabled(selection.isEmpty)
                 .accessibilityIdentifier("library.export")
+            ImmichSelectionActions(app: app, selection: selection) { endSelection() }
             Spacer()
             Button("Reset", systemImage: "arrow.counterclockwise", role: .destructive) {
                 app.bulkApply(.reset, to: selectedAssets, label: "Resetting \(selection.count) photos")
@@ -377,6 +406,7 @@ struct AccessView: View {
                     ForEach(app.locations) { location in
                         Button("Open “\(location.name)”", systemImage: "folder") { app.open(location) }
                     }
+                    ImmichAccessChoices(app: app)
                     Button("About and Licenses") { showingSettings = true }
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
@@ -389,6 +419,7 @@ struct AccessView: View {
         }
         .sheet(isPresented: $showingDevices) { DevicesSheet(remote: app.remote) }
         .sheet(isPresented: $showingSettings) { SettingsSheet() }
+        .immichAddServerSheet(app: app)
         .fileImporter(isPresented: $addingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { app.addFolder(url) }
         }
@@ -425,6 +456,7 @@ struct LibraryChoices: View {
         }
         Button("Add Folder…", systemImage: "folder.badge.plus", action: addFolder)
             .accessibilityIdentifier("library.addFolder")
+        ImmichLibraryChoices(app: app)
     }
 }
 
@@ -483,6 +515,7 @@ struct BulkExportSheet: View {
                             Button("Save \(noun) to a Folder…", systemImage: "folder") { choosingFolder = true }
                                 .accessibilityIdentifier("bulkExport.folder")
                         }
+                        ImmichBulkExportButton(app: app, assets: assets, options: options, finish: finish)
                         if !shared.isEmpty {
                             ShareLink(items: shared) { Label("Share \(noun)", systemImage: "square.and.arrow.up") }
                                 .accessibilityIdentifier("bulkExport.shareNow")
